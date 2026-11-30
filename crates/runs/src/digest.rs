@@ -375,8 +375,8 @@ fn failure_signature(text: &str) -> BTreeSet<String> {
 }
 
 /// The failure lines of everything a step printed that name no location,
-/// with paths and numbers blanked, as legs print other interpreter paths,
-/// versions, counts and times in them.
+/// with differing interpreter paths, versions, counts and times blanked.
+/// Numeric assertion values are evidence and must survive normalization.
 fn failure_context(text: &str) -> BTreeSet<String> {
     failure_lines(text)
         .into_iter()
@@ -392,10 +392,19 @@ fn failure_context(text: &str) -> BTreeSet<String> {
                     }
                 })
                 .collect();
-            DIGITS.replace_all(&words.join(" "), "#").into_owned()
+            let normalized = words.join(" ");
+            if ASSERTION_DIAGNOSTIC.is_match(&normalized) {
+                without_durations(&normalized)
+            } else {
+                DIGITS.replace_all(&normalized, "#").into_owned()
+            }
         })
         .collect()
 }
+
+static ASSERTION_DIAGNOSTIC: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"(?i)\b(?:assert(?:ion)?|expected|actual)\b").unwrap()
+});
 
 static DIGITS: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(r"\d+").unwrap());
@@ -425,10 +434,10 @@ fn same_failure(a: &FailedStep, b: &FailedStep) -> bool {
     };
     // Named failures alone could hide a leg that also failed to compile or
     // crashed, so the rest of what both printed as failures must agree too.
-    let same_tests =
-        !a.signature.is_empty() && a.signature == b.signature && a.context == b.context;
     (a.step_index, a.exit_code) == (b.step_index, b.exit_code)
-        && (same_tests || printed(a) == printed(b))
+        && a.signature == b.signature
+        && a.context == b.context
+        && (!a.signature.is_empty() || printed(a) == printed(b))
 }
 
 /// The failures of `run`, with the legs of a matrix job that failed the same
@@ -1174,6 +1183,62 @@ mod tests {
         assert_eq!(digest.failures[0].also_failed_in, ["3.10"]);
         assert_eq!(digest.failures[1].job, "pypy3.11");
         assert_eq!(digest.failures[2].job, "3.12");
+    }
+
+    fn assert_distinct_matrix_diagnostics(first: &str, second: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = RunStore::at(dir.path());
+        let job = |name: &str| {
+            serde_json::json!({
+                "name": name, "canonical_name": "tests", "status": "failure",
+                "failure_allowed": false, "duration_ms": 1, "log": null,
+                "steps": [{
+                    "index": 3, "name": "tox", "status": "failure", "outcome": "failure",
+                    "conclusion": "failure", "exit_code": 1, "duration_ms": 1,
+                    "command": "tox", "uses": null, "env_set": [],
+                    "log": format!("{name}.log"),
+                }],
+            })
+        };
+        let run: RunRecord = serde_json::from_value(serde_json::json!({
+            "schema_version": SCHEMA_VERSION, "id": "r", "status": "failure",
+            "workflow": "ci.yml", "cwd": "/repo", "repo_root": "/repo", "git_sha": null,
+            "git_branch": null, "git_dirty": null, "runtime": "docker", "event": null,
+            "source": "cli", "agent": null, "intent": null, "session": null,
+            "replay_of": null, "argv": [], "variables": [], "pid": 1, "started_at": "",
+            "finished_at": null, "duration_ms": null, "error": null, "skip_reason": null,
+            "jobs": [job("first"), job("second")],
+        }))
+        .unwrap();
+        store.write_log("r", "first.log", first).unwrap();
+        store.write_log("r", "second.log", second).unwrap();
+        let digest = failure_digest(&store, &run, 1).unwrap();
+        assert_eq!(digest.failures.len(), 2, "{:#?}", digest.failures);
+        for (failure, name) in digest.failures.iter().zip(["first", "second"]) {
+            assert_eq!(failure.job, name);
+            assert!(failure.also_failed_in.is_empty());
+            assert!(failure
+                .log_path
+                .as_deref()
+                .unwrap()
+                .ends_with(&format!("{name}.log")));
+        }
+    }
+
+    #[test]
+    fn different_matrix_diagnostics_keep_each_log_path() {
+        assert_distinct_matrix_diagnostics(
+            "error: compilation failed\nDone\n",
+            "error: test execution failed\nDone\n",
+        );
+    }
+
+    #[test]
+    fn different_matrix_diagnostics_keep_distinct_assertions() {
+        assert_distinct_matrix_diagnostics(
+            "tests/t.py::test_limit FAILED\nERROR: expected 5, got 6\n",
+            "tests/t.py::test_limit FAILED\nERROR: expected 5, got 9\n",
+        );
     }
 
     #[test]

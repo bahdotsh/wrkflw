@@ -1039,7 +1039,7 @@ pub(crate) fn get_install_script(language: &str, version: &str) -> String {
             format!(
                 "apt-get update && apt-get install -y wget apt-transport-https gpg && \
                  wget -qO - https://packages.adoptium.net/artifactory/api/gpg/key/public | gpg --dearmor -o /usr/share/keyrings/adoptium.gpg && \
-                 echo 'deb [signed-by=/usr/share/keyrings/adoptium.gpg] https://packages.adoptium.net/artifactory/deb $(cat /etc/os-release | grep UBUNTU_CODENAME | cut -d= -f2) main' > /etc/apt/sources.list.d/adoptium.list && \
+                 echo \"deb [signed-by=/usr/share/keyrings/adoptium.gpg] https://packages.adoptium.net/artifactory/deb $(cat /etc/os-release | grep UBUNTU_CODENAME | cut -d= -f2) main\" > /etc/apt/sources.list.d/adoptium.list && \
                  apt-get update && apt-get install -y temurin-{}-jdk",
                 version
             )
